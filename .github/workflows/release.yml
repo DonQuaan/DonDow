@@ -38,8 +38,10 @@ jobs:
 
       - name: Kiểm tra nhanh bản đầy đủ (mã thoát phải là 0)
         run: |
-          & dist/DonDow.exe --diagnose
-          if ($LASTEXITCODE -ne 0) { throw "Chẩn đoán thất bại (mã $LASTEXITCODE)" }
+          # Exe build ở chế độ --windowed nên PowerShell không tự đợi; phải dùng
+          # Start-Process -Wait -PassThru mới lấy đúng mã thoát của tiến trình.
+          $p = Start-Process -FilePath 'dist/DonDow.exe' -ArgumentList '--diagnose' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Chẩn đoán thất bại (mã $($p.ExitCode))" }
 
       - name: Tạo Release và tải file lên
         uses: softprops/action-gh-release@v2
