@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path
 
 APP_NAME = "DonDow"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.3.0"
 APP_URL = "https://github.com/DonQuaan/DonDow"
 
 # Console Windows mặc định là cp1252/cp437, không encode nổi tiếng Việt lẫn tên
@@ -48,6 +48,7 @@ else:
 BIN_DIR = DATA_DIR / "bin"
 LIB_DIR = DATA_DIR / "lib"          # yt-dlp bản tự cập nhật, ưu tiên hơn bản đóng gói
 CONFIG_FILE = DATA_DIR / "config.json"
+ARCHIVE_FILE = DATA_DIR / "da-tai.txt"   # lịch sử video đã tải (download archive)
 EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
 
 for d in (DATA_DIR, BIN_DIR, LIB_DIR):
@@ -233,6 +234,18 @@ DEFAULT_CONFIG = {
     "outtmpl": "%(title).200B [%(id)s].%(ext)s",
     "extra_args": "",
     "autofix": True,
+    # Gói A — Năng suất
+    "parallel": 3,                # số link tải cùng lúc (1-4)
+    "notify_sound": True,         # kêu beep khi tải xong cả loạt
+    "auto_open_folder": False,    # tự mở thư mục khi xong
+    # Gói B — Thông minh
+    "use_archive": False,         # bỏ qua video đã tải (ghi vào ARCHIVE_FILE)
+    "fix_invisible_names": True,  # đổi tên file khi tiêu đề trống/vô hình
+    # Gói C — Nâng cao
+    "sections": "",              # cắt đoạn, vd "00:30-01:30"
+    "playlist_items": "",        # chọn item playlist, vd "1-5,10"
+    "cookies_file": "",          # đường dẫn cookies.txt
+    "proxy": "",                 # vd "socks5://127.0.0.1:1080"
 }
 
 
@@ -286,6 +299,39 @@ SPOTIFY_MSG = (
 )
 
 
+def parse_time(s):
+    """'90' | '1:30' | '01:02:03' → số giây (float). Rỗng → None."""
+    s = s.strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    try:
+        parts = [float(p) for p in parts]
+    except ValueError:
+        return None
+    sec = 0.0
+    for p in parts:
+        sec = sec * 60 + p
+    return sec
+
+
+def parse_sections(text):
+    """
+    'START-END' → (start_sec, end_sec) cho download_ranges của yt-dlp.
+    Bỏ trống một đầu: '-END' = từ 0; 'START-' = tới hết (dùng inf).
+    """
+    if "-" not in text:
+        return None
+    a, _, b = text.partition("-")
+    start = parse_time(a) or 0.0
+    end = parse_time(b)
+    if end is None:
+        end = float("inf")
+    if end <= start:
+        return None
+    return (start, end)
+
+
 def build_format_selector(cfg):
     """Dịch lựa chọn trên giao diện thành chuỗi chọn định dạng của yt-dlp."""
     if cfg["mode"] == "audio":
@@ -337,6 +383,12 @@ def build_opts(cfg, hooks=None, override=None):
     ff = find_ffmpeg()
     if ff:
         opts["ffmpeg_location"] = str(ff)
+        # download_ranges dùng FFmpegFD, mà nó tìm ffmpeg trên PATH chứ không đọc
+        # ffmpeg_location. Trong bản .exe ffmpeg nằm ở temp _MEIPASS (không trên
+        # PATH) nên phải tự thêm vào, nếu không "cắt đoạn" luôn báo thiếu ffmpeg.
+        ffs = str(ff)
+        if ffs not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = ffs + os.pathsep + os.environ.get("PATH", "")
 
     rt = find_js_runtime()
     if rt and rt != "deno":          # deno đã là mặc định của yt-dlp
@@ -352,8 +404,31 @@ def build_opts(cfg, hooks=None, override=None):
             "aria2c": ["-x", "16", "-s", "16", "-k", "1M", "--file-allocation=none"]
         }
 
-    if cfg["cookies_browser"] != NO_COOKIES:
+    # Cookies: ưu tiên file .txt nếu có, không thì lấy từ trình duyệt.
+    if cfg.get("cookies_file", "").strip():
+        opts["cookiefile"] = cfg["cookies_file"].strip()
+    elif cfg["cookies_browser"] != NO_COOKIES:
         opts["cookiesfrombrowser"] = (cfg["cookies_browser"],)
+
+    if cfg.get("proxy", "").strip():
+        opts["proxy"] = cfg["proxy"].strip()
+
+    # Lịch sử tải: yt-dlp ghi id mỗi video đã tải, lần sau tự bỏ qua.
+    if cfg.get("use_archive"):
+        opts["download_archive"] = str(ARCHIVE_FILE)
+
+    # Chọn item playlist (chỉ có nghĩa khi bật tải playlist).
+    if cfg.get("playlist") and cfg.get("playlist_items", "").strip():
+        opts["playlist_items"] = cfg["playlist_items"].strip()
+
+    # Cắt đoạn theo thời gian (làm clip).
+    sec = cfg.get("sections", "").strip()
+    if sec:
+        rng = parse_sections(sec)
+        if rng:
+            from yt_dlp.utils import download_range_func
+            opts["download_ranges"] = download_range_func(None, [rng])
+            opts["force_keyframes_at_cuts"] = True
 
     # --- audio ---
     if cfg["mode"] == "audio":
@@ -454,14 +529,41 @@ def fix_strategies(cfg):
     return s
 
 
+def _short(url):
+    """Nhãn ngắn cho một link, để dòng nhật ký khi tải song song đỡ rối."""
+    m = re.search(r"(?:v=|/)([A-Za-z0-9_-]{11})(?:[?&/]|$)", url)
+    if m:
+        return m.group(1)
+    return url.split("?")[0].rstrip("/").split("/")[-1][:16] or url[:16]
+
+
+# Ky tu "vo hinh" hay bi lam dung de dat tieu de tang hinh: khoang trang,
+# Hangul filler (U+115F/1160/3164), zero-width & dieu huong (nhom Cf), Braille
+# blank (U+2800), ideographic space (U+3000), BOM (U+FEFF), nbsp (U+00A0).
+_INVISIBLE_CODES = frozenset({0x00a0, 0x115f, 0x1160, 0x3164, 0x2060,
+                              0x2800, 0x3000, 0xfeff})
+
+
+def _title_is_blank(s):
+    """True neu tieu de rong hoac chi gom ky tu vo hinh (vd U+3164)."""
+    import unicodedata
+    for c in s:
+        if c.isspace() or ord(c) in _INVISIBLE_CODES:
+            continue
+        if unicodedata.category(c) in ("Cc", "Cf"):
+            continue
+        return False
+    return True
+
+
 class Downloader:
-    """Chạy yt-dlp trong luồng riêng, đẩy sự kiện về giao diện qua hàng đợi."""
+    """Điều phối tải song song nhiều link, đẩy sự kiện về giao diện qua hàng đợi."""
 
     def __init__(self, ui_queue):
         self.q = ui_queue
         self.cancel = threading.Event()
         self.thread = None
-        self.produced = set()   # file yt-dlp đã tạo ra cho link đang chạy
+        self.failed = []        # link thất bại của lượt gần nhất (để "Tải lại link lỗi")
 
     def emit(self, kind, **kw):
         self.q.put({"kind": kind, **kw})
@@ -480,122 +582,151 @@ class Downloader:
     def stop(self):
         self.cancel.set()
 
-    def _hook(self, d):
+    def _run(self, urls, cfg):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        self.failed = []
+        workers = max(1, min(4, int(cfg.get("parallel", 3))))
+        for u in urls:
+            self.emit("item", url=u, status="Đang chờ")
+        self.log(f"Bắt đầu {len(urls)} link · tối đa {workers} link cùng lúc")
+
+        ok = 0
+        done = 0
+        # ThreadPoolExecutor xử lý nhiều link song song; mỗi link có bản yt-dlp
+        # riêng nên không giẫm chân nhau. Link chờ sẽ chạy khi có chỗ trống.
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(self._download_one, u, cfg): u for u in urls}
+            for fut in as_completed(futs):
+                u = futs[fut]
+                try:
+                    success = fut.result()
+                except Exception as e:
+                    success = False
+                    self.log(f"[{_short(u)}] Lỗi ngoài dự kiến: {e}")
+                done += 1
+                if success:
+                    ok += 1
+                    self.emit("item", url=u, status="Xong")
+                else:
+                    self.failed.append(u)
+                    self.emit("item", url=u,
+                              status="Huỷ" if self.cancel.is_set() else "Thất bại")
+                self.emit("overall", done=done, total=len(urls))
+
+        self.emit("done", ok=ok, fail=len(self.failed), cancelled=self.cancel.is_set())
+
+    def _download_one(self, url, cfg):
+        """Tải MỘT link (có thể chạy song song với link khác). Trả về True nếu xong."""
+        import yt_dlp
         if self.cancel.is_set():
-            raise KeyboardInterrupt("Người dùng huỷ")
-        if d["status"] == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            done = d.get("downloaded_bytes") or 0
-            self.emit("progress",
-                      pct=(done / total * 100) if total else 0,
-                      speed=d.get("speed") or 0,
-                      eta=d.get("eta") or 0,
-                      done=done, total=total,
-                      name=os.path.basename(d.get("filename") or ""))
-        elif d["status"] == "finished":
-            if d.get("filename"):
-                self.produced.add(d["filename"])
-            self.emit("progress", pct=100, speed=0, eta=0, done=0, total=0,
-                      name=os.path.basename(d.get("filename") or ""))
-            self.log("  Tải xong. Đang xử lý hậu kỳ (ghép/chuyển định dạng)...")
-            self.log("  File dài vài tiếng có thể mất vài phút — trong lúc này thư mục")
-            self.log("  sẽ tạm thời có thêm file .webm/.webp, xong là chúng tự biến mất.")
+            return False
 
-    def _sweep(self, cfg):
-        """
-        Dọn nguyên liệu thô còn sót khi tải/hậu kỳ hỏng (.webm audio gốc, .webp ảnh bìa).
-        Không có ffmpeg nuốt vào thì chúng vô dụng; để lại chỉ làm người dùng tưởng
-        là file tải được. Chỉ động tới file trùng gốc tên với cái yt-dlp vừa tạo ra.
-        """
-        # yt-dlp đặt tên luồng riêng là "<tên>.f251.webm" — bỏ luôn đuôi .fNNN để gom
-        # cả ảnh bìa (<tên>.webp) lẫn các luồng rời về cùng một gốc tên.
-        def base(name):
-            return re.sub(r"\.f\d+$", "", Path(name).with_suffix("").name)
+        tag = _short(url)
+        if SPOTIFY_RE.search(url):
+            self.log(f"[{tag}] BỎ QUA: link Spotify — xem giải thích trong hộp thoại.")
+            self.emit("spotify")
+            return False
 
-        stems = {base(f) for f in self.produced}
+        self.emit("item", url=url, status="Đang tải")
+        produced = set()
+
+        def hook(d):
+            if self.cancel.is_set():
+                raise KeyboardInterrupt("Người dùng huỷ")
+            if d["status"] == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                got = d.get("downloaded_bytes") or 0
+                self.emit("item_progress", url=url,
+                          pct=(got / total * 100) if total else 0,
+                          speed=d.get("speed") or 0, eta=d.get("eta") or 0)
+            elif d["status"] == "finished":
+                if d.get("filename"):
+                    produced.add(d["filename"])
+                self.emit("item", url=url, status="Đang xử lý hậu kỳ")
+
+        ok = self._fix_chain(url, cfg, yt_dlp, hook, produced, tag)
+        if ok and cfg.get("fix_invisible_names", True):
+            self._fix_invisible_name(cfg, produced)
+        return ok
+
+    def _fix_chain(self, url, cfg, yt_dlp, hook, produced, tag):
+        strategies = fix_strategies(cfg) if cfg["autofix"] else [("Tải", {})]
+        for n, (label, override) in enumerate(strategies):
+            if self.cancel.is_set():
+                return False
+            if n > 0:
+                self.log(f"[{tag}] [Tự sửa lỗi {n}/{len(strategies)-1}] {label}")
+            try:
+                opts = build_opts(cfg, hooks=hook, override=override)
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    code = ydl.download([url])
+                # ignoreerrors='only_download' khiến yt-dlp NUỐT lỗi thay vì ném
+                # exception — lỗi chỉ lộ ra qua mã trả về. Không đọc mã này thì app
+                # báo "OK" trong khi thất bại, và chuỗi tự sửa lỗi không bao giờ chạy.
+                if code != 0:
+                    raise RuntimeError(f"yt-dlp báo thất bại (mã {code}) — thường là "
+                                       f"hậu kỳ hỏng hoặc video không truy cập được")
+                self.log(f"[{tag}] OK" + (f" — cứu được nhờ: {label}" if n > 0 else ""))
+                return True
+            except KeyboardInterrupt:
+                self._sweep(cfg, produced)
+                self.log(f"[{tag}] Đã huỷ.")
+                return False
+            except Exception as e:
+                msg = str(e).strip().splitlines()[0] if str(e).strip() else repr(e)
+                self.log(f"[{tag}] Lỗi: {msg}")
+                if not cfg["autofix"] or n == len(strategies) - 1:
+                    self._sweep(cfg, produced)
+                    if cfg["autofix"]:
+                        self.log(f"[{tag}] Đã thử hết cách. Gợi ý: bật Cookies ở tab "
+                                 f"Nâng cao (nếu cần đăng nhập) hoặc Cập nhật yt-dlp.")
+                    return False
+        return False
+
+    @staticmethod
+    def _base(name):
+        # yt-dlp đặt luồng riêng "<tên>.f251.webm" — bỏ đuôi .fNNN để gom về gốc tên.
+        return re.sub(r"\.f\d+$", "", Path(name).with_suffix("").name)
+
+    def _sweep(self, cfg, produced):
+        """Dọn nguyên liệu thô còn sót khi tải/hậu kỳ hỏng (.webm gốc, .webp bìa, .fNNN)."""
+        stems = {self._base(f) for f in produced}
         if not stems:
             return
         for f in list(Path(cfg["outdir"]).rglob("*")):
-            if f.is_file() and base(f.name) in stems:
+            if f.is_file() and self._base(f.name) in stems:
                 try:
                     f.unlink()
                     self.log(f"  Đã dọn rác: {f.name}")
                 except OSError:
                     pass
 
-    def _run(self, urls, cfg):
-        import yt_dlp
-
-        ok = fail = 0
-        for i, url in enumerate(urls, 1):
-            if self.cancel.is_set():
-                break
-            self.emit("item", index=i, total=len(urls), url=url, status="Đang tải")
-            self.log("")
-            self.log(f"═══ [{i}/{len(urls)}] {url}")
-
-            if SPOTIFY_RE.search(url):
-                self.log("BỎ QUA: link Spotify — xem giải thích trong hộp thoại.")
-                self.emit("spotify")
-                self.emit("item", index=i, total=len(urls), url=url, status="Bỏ qua (Spotify)")
-                fail += 1
+    def _fix_invisible_name(self, cfg, produced):
+        """
+        Đổi tên file khi tiêu đề toàn ký tự vô hình (vd U+3164) — người đăng cố tình.
+        File dạng '<tiêu đề> [<id>].<ext>'; nếu phần tiêu đề rỗng sau khi bỏ ký tự vô
+        hình thì đổi thành '<id>.<ext>' cho khỏi trông như file vô danh.
+        """
+        stems = {self._base(f) for f in produced}
+        if not stems:
+            return
+        pat = re.compile(r"^(?P<t>.*) \[(?P<id>[A-Za-z0-9_-]{6,})\]$")
+        for f in list(Path(cfg["outdir"]).rglob("*")):
+            if not f.is_file() or self._base(f.name) not in stems:
                 continue
-
-            if self._download_with_fixes(url, cfg, yt_dlp):
-                ok += 1
-                self.emit("item", index=i, total=len(urls), url=url, status="Xong")
-            else:
-                fail += 1
-                self.emit("item", index=i, total=len(urls), url=url, status="Thất bại")
-
-        self.emit("done", ok=ok, fail=fail, cancelled=self.cancel.is_set())
-
-    def _download_with_fixes(self, url, cfg, yt_dlp):
-        strategies = fix_strategies(cfg) if cfg["autofix"] else [("Tải", {})]
-        # Nhớ theo LINK, không theo từng lần thử: mỗi chiến lược có thể để lại rác
-        # riêng (vd .f251.webm của bestvideo+bestaudio). Xoá sổ sau mỗi lần thử thì
-        # lúc dọn chỉ còn nhớ rác của lần cuối.
-        self.produced.clear()
-
-        for n, (label, override) in enumerate(strategies):
-            if self.cancel.is_set():
-                return False
-            if n > 0:
-                self.log(f"  [Tự sửa lỗi {n}/{len(strategies)-1}] {label}")
-
-            try:
-                opts = build_opts(cfg, hooks=self._hook, override=override)
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    code = ydl.download([url])
-
-                # ignoreerrors='only_download' khiến yt-dlp NUỐT lỗi thay vì ném
-                # exception — lỗi tải/hậu kỳ chỉ lộ ra qua mã trả về. Không đọc mã
-                # này thì app báo "OK" trong khi thất bại, và chuỗi tự sửa lỗi dưới
-                # đây không bao giờ chạy.
-                if code != 0:
-                    raise RuntimeError(
-                        f"yt-dlp báo thất bại (mã {code}) — thường là hậu kỳ hỏng "
-                        f"hoặc video không truy cập được")
-
-                self.log(f"  OK — cứu được nhờ: {label}" if n > 0 else "  OK")
-                return True
-
-            except KeyboardInterrupt:
-                self._sweep(cfg)
-                self.log("  Đã huỷ.")
-                return False
-            except Exception as e:
-                msg = str(e).strip().splitlines()[0] if str(e).strip() else repr(e)
-                self.log(f"  Lỗi: {msg}")
-                if not cfg["autofix"]:
-                    self._sweep(cfg)
-                    return False
-                if n == len(strategies) - 1:
-                    self._sweep(cfg)
-                    self.log("  Đã thử hết cách. Gợi ý: mở tab Nâng cao, chọn trình duyệt ở")
-                    self.log("  mục Cookies (nếu link cần đăng nhập), hoặc bấm Cập nhật yt-dlp.")
-                    return False
-        return False
+            m = pat.match(f.with_suffix("").name)
+            if not m or not m.group("t"):
+                continue
+            if not _title_is_blank(m.group("t")):
+                continue   # tieu de co ky tu nhin thay -> giu nguyen
+            target = f.with_name(f"{m.group('id')}{f.suffix}")
+            if target != f and not target.exists():
+                try:
+                    f.rename(target)
+                    self.log(f"  Đổi tên (tiêu đề vô hình): → {target.name}")
+                except OSError:
+                    pass
 
 
 def scan_formats(url, cfg):
@@ -615,6 +746,59 @@ def scan_formats(url, cfg):
     if "entries" in info:
         info = next((e for e in info["entries"] if e), info)
     return info
+
+
+def preview_info(url, cfg):
+    """
+    Lấy thông tin gọn của một link để xem trước: tiêu đề, thời lượng, kênh, dung
+    lượng ước tính theo lựa chọn hiện tại. Trả về dict phẳng cho giao diện.
+    """
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": not cfg.get("playlist"),
+            "skip_download": True, "format": build_format_selector(cfg)}
+    ff = find_ffmpeg()
+    if ff:
+        opts["ffmpeg_location"] = str(ff)
+    rt = find_js_runtime()
+    if rt and rt != "deno":
+        opts["js_runtimes"] = {rt: {}}
+    if cfg.get("cookies_file", "").strip():
+        opts["cookiefile"] = cfg["cookies_file"].strip()
+    elif cfg["cookies_browser"] != NO_COOKIES:
+        opts["cookiesfrombrowser"] = (cfg["cookies_browser"],)
+    if cfg.get("proxy", "").strip():
+        opts["proxy"] = cfg["proxy"].strip()
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    if "entries" in info:                       # playlist → gộp số mục
+        entries = [e for e in info.get("entries", []) if e]
+        return {
+            "title": info.get("title") or "(playlist)",
+            "duration": sum(e.get("duration") or 0 for e in entries),
+            "uploader": info.get("uploader") or info.get("channel") or "",
+            "size": None, "count": len(entries), "url": url,
+        }
+
+    # Ước tính dung lượng theo định dạng sẽ tải.
+    size = None
+    try:
+        picked = ydl.build_format_selector(opts["format"])
+        reqs = list(picked({"formats": info.get("formats", []),
+                            "incomplete_formats": False}))
+        if reqs:
+            size = sum((f.get("filesize") or f.get("filesize_approx") or 0)
+                       for f in reqs[0].get("requested_formats", [reqs[0]]))
+    except Exception:
+        size = info.get("filesize") or info.get("filesize_approx")
+
+    return {
+        "title": info.get("title") or "",
+        "duration": info.get("duration") or 0,
+        "uploader": info.get("uploader") or info.get("channel") or "",
+        "size": size or None, "count": 1, "url": url,
+    }
 
 
 def diagnose(log):
@@ -788,7 +972,9 @@ def run_gui():
     ttk.Button(urlbar, text="Dán từ clipboard", command=paste_url).pack(side="left")
     ttk.Button(urlbar, text="Xoá hết",
                command=lambda: url_box.delete("1.0", "end")).pack(side="left", padx=4)
-    ttk.Button(urlbar, text="Xem mọi định dạng của link đầu tiên",
+    ttk.Button(urlbar, text="Xem trước",
+               command=lambda: open_preview()).pack(side="left", padx=4)
+    ttk.Button(urlbar, text="Xem mọi định dạng",
                command=lambda: open_format_scanner()).pack(side="left", padx=4)
 
     # ================= các tab =================
@@ -901,6 +1087,16 @@ def run_gui():
     btn_go.pack(side="left", ipadx=30, ipady=8)
     btn_stop = ttk.Button(go_f, text="Dừng", state="disabled", command=lambda: dl.stop())
     btn_stop.pack(side="left", padx=8, ipady=8)
+    btn_retry = ttk.Button(go_f, text="Tải lại link lỗi", state="disabled",
+                           command=lambda: retry_failed())
+    btn_retry.pack(side="left", padx=8, ipady=8)
+
+    # Tuỳ chọn khi tải xong — gọn trên một hàng, không làm rối màn chính.
+    var("notify_sound", tk.BooleanVar)
+    ttk.Checkbutton(go_f, text="Báo khi xong", variable=V["notify_sound"]).pack(side="right")
+    var("auto_open_folder", tk.BooleanVar)
+    ttk.Checkbutton(go_f, text="Mở thư mục khi xong",
+                    variable=V["auto_open_folder"]).pack(side="right", padx=10)
 
     r += 1
     pb = ttk.Progressbar(tab_main, mode="determinate", maximum=100)
@@ -977,6 +1173,26 @@ def run_gui():
     ttk.Label(tab_adv, text="Bắt buộc cho Facebook / X / Instagram / video riêng tư.",
               style="Hint.TLabel").grid(row=a, column=2, columnspan=2, sticky="w")
     a += 1
+    ttk.Label(tab_adv, text="Hoặc cookies từ file:").grid(row=a, column=0, sticky="w", pady=3)
+    var("cookies_file")
+    ttk.Entry(tab_adv, textvariable=V["cookies_file"]).grid(row=a, column=1, columnspan=2,
+                                                            sticky="ew", padx=(0, 6))
+
+    def pick_cookies():
+        f = filedialog.askopenfilename(title="Chọn file cookies.txt",
+                                       filetypes=[("cookies.txt", "*.txt"), ("Tất cả", "*.*")])
+        if f:
+            V["cookies_file"].set(f)
+
+    ttk.Button(tab_adv, text="Chọn...", width=9, command=pick_cookies) \
+        .grid(row=a, column=3, sticky="w")
+    a += 1
+    ttk.Label(tab_adv, text="Proxy:").grid(row=a, column=0, sticky="w", pady=3)
+    var("proxy")
+    ttk.Entry(tab_adv, textvariable=V["proxy"]).grid(row=a, column=1, columnspan=2, sticky="ew")
+    ttk.Label(tab_adv, text="vd socks5://127.0.0.1:1080 — vượt chặn địa lý.",
+              style="Hint.TLabel").grid(row=a, column=3, sticky="w")
+    a += 1
     var("autofix", tk.BooleanVar)
     ttk.Checkbutton(tab_adv, text="Tự động sửa lỗi khi tải thất bại (thử các cách leo thang)",
                     variable=V["autofix"]).grid(row=a, column=0, columnspan=4, sticky="w")
@@ -985,14 +1201,58 @@ def run_gui():
     ttk.Separator(tab_adv, orient="horizontal").grid(row=a, column=0, columnspan=4,
                                                      sticky="ew", pady=8)
     a += 1
+    ttk.Label(tab_adv, text="Thông minh & cắt đoạn", style="Head.TLabel") \
+        .grid(row=a, column=0, columnspan=4, sticky="w")
+    a += 1
+    var("use_archive", tk.BooleanVar)
+    ttk.Checkbutton(tab_adv, text="Bỏ qua video đã tải (ghi nhớ lịch sử)",
+                    variable=V["use_archive"]).grid(row=a, column=0, columnspan=2, sticky="w")
+
+    def clear_archive():
+        try:
+            ARCHIVE_FILE.unlink(missing_ok=True)
+            messagebox.showinfo(APP_NAME, "Đã xoá lịch sử tải. Video cũ sẽ tải lại được.")
+        except OSError as e:
+            messagebox.showerror(APP_NAME, f"Không xoá được: {e}")
+
+    ttk.Button(tab_adv, text="Xoá lịch sử", command=clear_archive) \
+        .grid(row=a, column=2, sticky="w")
+    a += 1
+    var("fix_invisible_names", tk.BooleanVar)
+    ttk.Checkbutton(tab_adv, text="Sửa tên file khi tiêu đề trống/vô hình",
+                    variable=V["fix_invisible_names"]).grid(row=a, column=0, columnspan=3, sticky="w")
+    a += 1
+    ttk.Label(tab_adv, text="Cắt đoạn (làm clip):").grid(row=a, column=0, sticky="w", pady=3)
+    var("sections")
+    ttk.Entry(tab_adv, textvariable=V["sections"], width=18).grid(row=a, column=1, sticky="w")
+    ttk.Label(tab_adv, text="vd 00:30-01:30 — chỉ tải đoạn này. Để trống = tải hết.",
+              style="Hint.TLabel").grid(row=a, column=2, columnspan=2, sticky="w")
+    a += 1
+    ttk.Label(tab_adv, text="Chọn item playlist:").grid(row=a, column=0, sticky="w", pady=3)
+    var("playlist_items")
+    ttk.Entry(tab_adv, textvariable=V["playlist_items"], width=18).grid(row=a, column=1, sticky="w")
+    ttk.Label(tab_adv, text="vd 1-5,10 — chỉ khi đã bật tải playlist ở trên.",
+              style="Hint.TLabel").grid(row=a, column=2, columnspan=2, sticky="w")
+    a += 1
+
+    ttk.Separator(tab_adv, orient="horizontal").grid(row=a, column=0, columnspan=4,
+                                                     sticky="ew", pady=8)
+    a += 1
     ttk.Label(tab_adv, text="Tốc độ & kỹ thuật", style="Head.TLabel") \
         .grid(row=a, column=0, columnspan=4, sticky="w")
     a += 1
-    ttk.Label(tab_adv, text="Số mảnh tải song song:").grid(row=a, column=0, sticky="w", pady=3)
+    ttk.Label(tab_adv, text="Số link tải cùng lúc:").grid(row=a, column=0, sticky="w", pady=3)
+    V["parallel"] = tk.IntVar(value=cfg["parallel"])
+    ttk.Spinbox(tab_adv, from_=1, to=4, textvariable=V["parallel"], width=6) \
+        .grid(row=a, column=1, sticky="w")
+    ttk.Label(tab_adv, text="Tải nhiều link đồng thời (1-4). 3 là cân bằng tốt.",
+              style="Hint.TLabel").grid(row=a, column=2, columnspan=2, sticky="w")
+    a += 1
+    ttk.Label(tab_adv, text="Số mảnh mỗi link:").grid(row=a, column=0, sticky="w", pady=3)
     V["concurrency"] = tk.IntVar(value=cfg["concurrency"])
     ttk.Spinbox(tab_adv, from_=1, to=64, textvariable=V["concurrency"], width=6) \
         .grid(row=a, column=1, sticky="w")
-    ttk.Label(tab_adv, text="Càng cao càng nhanh (16 là điểm ngọt). Quá cao có thể bị chặn.",
+    ttk.Label(tab_adv, text="Chia nhỏ mỗi file để tải nhanh (16 là điểm ngọt).",
               style="Hint.TLabel").grid(row=a, column=2, columnspan=2, sticky="w")
     a += 1
     ttk.Label(tab_adv, text="Số lần thử lại:").grid(row=a, column=0, sticky="w", pady=3)
@@ -1090,6 +1350,61 @@ def run_gui():
     def show_spotify_dialog():
         messagebox.showwarning(f"{APP_NAME} — Spotify không hỗ trợ được", SPOTIFY_MSG)
 
+    def retry_failed():
+        """Tải lại chỉ những link đang ở trạng thái Thất bại/Huỷ trong bảng."""
+        if dl.is_running():
+            return
+        bad = [u for u in tree.get_children()
+               if tree.item(u, "values") and tree.item(u, "values")[0] in ("Thất bại", "Huỷ")]
+        if not bad:
+            messagebox.showinfo(APP_NAME, "Không có link nào thất bại để tải lại.")
+            return
+        start_download(bad)
+
+    def open_preview():
+        urls = get_urls()
+        if not urls:
+            messagebox.showinfo(APP_NAME, "Chưa có link nào. Dán link vào ô trên trước.")
+            return
+
+        win = tk.Toplevel(root)
+        win.title("Xem trước — thông tin trước khi tải")
+        win.geometry("880x420")
+        ttk.Label(win, text=f"Đang lấy thông tin {len(urls)} link...", padding=8).pack(anchor="w")
+
+        cols = ("title", "dur", "uploader", "size")
+        tv = ttk.Treeview(win, columns=cols, show="headings")
+        for c, h, w in (("title", "Tiêu đề", 420), ("dur", "Thời lượng", 100),
+                        ("uploader", "Kênh", 200), ("size", "Dung lượng ~", 110)):
+            tv.heading(c, text=h)
+            tv.column(c, width=w, anchor="w")
+        tv.pack(fill="both", expand=True, padx=8, pady=4)
+
+        c = collect()
+
+        def work():
+            for u in urls:
+                if not win.winfo_exists():
+                    return
+                try:
+                    info = preview_info(u, c)
+                    title = info["title"] or ""
+                    if title and _title_is_blank(title):
+                        title = f"(tiêu đề {len(title)} ký tự vô hình → sẽ đặt tên theo mã)"
+                    dur = human_time(info["duration"]) if info["duration"] else "—"
+                    if info["count"] > 1:
+                        dur = f"{info['count']} mục · {dur}"
+                    row = (title or "(không tiêu đề)", dur, info["uploader"],
+                           human_bytes(info["size"]) if info["size"] else "?")
+                except Exception as e:
+                    row = (f"[Lỗi] {str(e).splitlines()[0][:80]}", "—", "", "")
+                if win.winfo_exists():
+                    win.after(0, lambda r=row: tv.insert("", "end", values=r))
+            if win.winfo_exists():
+                win.after(0, lambda: win.title("Xem trước — xong"))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def open_format_scanner():
         urls = get_urls()
         if not urls:
@@ -1159,7 +1474,7 @@ def run_gui():
                 title = info.get("title") or "(không có tiêu đề)"
                 # Tiêu đề có thể toàn ký tự vô hình (vd Hangul Filler U+3164) — người
                 # đăng cố tình. Nói rõ ra, đừng để người dùng tưởng app lỗi.
-                if title.strip() and not title.strip(" ㅤ⠀​"):
+                if _title_is_blank(title):
                     title = f"(tiêu đề gồm {len(title)} ký tự vô hình)"
                 info_lbl.config(text=f"{title}  —  {len(rows)} định dạng có sẵn")
                 for row in reversed(rows):
@@ -1168,11 +1483,11 @@ def run_gui():
 
         threading.Thread(target=work, daemon=True).start()
 
-    def start_download():
+    def start_download(only=None):
         if dl.is_running():
             messagebox.showinfo(APP_NAME, "Đang tải rồi. Bấm Dừng nếu muốn huỷ.")
             return
-        urls = get_urls()
+        urls = list(only) if only else get_urls()
         if not urls:
             messagebox.showinfo(APP_NAME, "Chưa có link nào. Dán link vào ô trên.")
             return
@@ -1201,11 +1516,22 @@ def run_gui():
         logmsg("Kiểu        : " + (f"Audio {c['audio_codec']}" if c["mode"] == "audio"
                                    else f"Video {c['quality']}"))
         logmsg(f"Băng thông  : {'TỐI ĐA' if not c['ratelimit_kbps'] else str(c['ratelimit_kbps']) + ' KB/s'}"
-               f"  |  {c['concurrency']} mảnh song song")
-        logmsg(f"Tự sửa lỗi  : {'BẬT' if c['autofix'] else 'TẮT'}")
+               f"  |  {c['parallel']} link × {c['concurrency']} mảnh song song")
+        extras = []
+        if c["use_archive"]:
+            extras.append("bỏ qua video đã tải")
+        if c["sections"].strip():
+            extras.append(f"cắt đoạn {c['sections']}")
+        if c["cookies_file"].strip() or c["cookies_browser"] != NO_COOKIES:
+            extras.append("có cookies")
+        if c["proxy"].strip():
+            extras.append("qua proxy")
+        logmsg(f"Tự sửa lỗi  : {'BẬT' if c['autofix'] else 'TẮT'}"
+               + (f"  |  {', '.join(extras)}" if extras else ""))
 
         btn_go.config(state="disabled")
         btn_stop.config(state="normal")
+        btn_retry.config(state="disabled")
         pb.config(value=0)
         dl.start(urls, c)
 
@@ -1219,18 +1545,18 @@ def run_gui():
                     logmsg(m["msg"])
                 elif k == "status":
                     status.config(text=m["msg"])
-                elif k == "progress":
-                    pb.config(value=m["pct"])
-                    bits = [f"{m['pct']:.1f}%"]
-                    if m["speed"]:
-                        bits.append(f"{human_bytes(m['speed'])}/s")
-                    if m["total"]:
-                        bits.append(f"{human_bytes(m['done'])} / {human_bytes(m['total'])}")
-                    if m["eta"]:
-                        bits.append(f"còn {human_time(m['eta'])}")
-                    if m["name"]:
-                        bits.append(m["name"][:52])
-                    status.config(text="   ".join(bits))
+                elif k == "overall":
+                    # Thanh tiến độ chính = số link đã xong / tổng (khi tải song song).
+                    pb.config(value=m["done"] / m["total"] * 100 if m["total"] else 0)
+                    status.config(text=f"Đã xong {m['done']}/{m['total']} link...")
+                elif k == "item_progress":
+                    if tree.exists(m["url"]):
+                        st = f"{m['pct']:.0f}%"
+                        if m["speed"]:
+                            st += f" · {human_bytes(m['speed'])}/s"
+                        if m["eta"]:
+                            st += f" · còn {human_time(m['eta'])}"
+                        tree.item(m["url"], values=(st,))
                 elif k == "item":
                     if tree.exists(m["url"]):
                         tree.item(m["url"], values=(m["status"],))
@@ -1240,6 +1566,7 @@ def run_gui():
                 elif k == "done":
                     btn_go.config(state="normal")
                     btn_stop.config(state="disabled")
+                    btn_retry.config(state="normal" if m["fail"] else "disabled")
                     pb.config(value=0)
                     if m["cancelled"]:
                         txt = f"Đã huỷ. Xong {m['ok']}, thất bại {m['fail']}."
@@ -1249,7 +1576,15 @@ def run_gui():
                     logmsg("")
                     logmsg(txt)
                     if m["fail"] and not m["cancelled"]:
-                        logmsg("Link thất bại: xem lý do ở trên. Thử bật Cookies ở tab Nâng cao.")
+                        logmsg("Link thất bại: bấm 'Tải lại link lỗi', hoặc bật Cookies ở tab Nâng cao.")
+                    # Báo khi xong (Gói A)
+                    if V["notify_sound"].get():
+                        try:
+                            root.bell()
+                        except tk.TclError:
+                            pass
+                    if V["auto_open_folder"].get() and m["ok"] and not m["cancelled"]:
+                        open_dir()
         except queue.Empty:
             pass
         root.after(120, pump)

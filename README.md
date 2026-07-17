@@ -35,16 +35,19 @@ Bấm đúp để mở. Không cần cài đặt gì thêm.
 
 **Màn hình chính** — chỉ những gì dùng hằng ngày
 - Tải **video** (360p → 4K, mp4/mkv/webm) hoặc chỉ **audio** (mp3/m4a/opus/flac/wav/vorbis)
-- Dán **nhiều link cùng lúc**, mỗi dòng một link — có bảng theo dõi trạng thái từng link
+- Dán **nhiều link cùng lúc**, **tải song song** (1–4 link), mỗi link có tiến độ riêng
+- Nút **Tải lại link lỗi** — chỉ thử lại cái thất bại
+- **Báo khi xong** (âm thanh) + tuỳ chọn tự mở thư mục
 - Thanh trượt **băng thông**: kéo hết sang trái để dùng tối đa đường truyền
-- Nút **Xem mọi định dạng**: liệt kê tất cả định dạng thật của link để chọn tay
+- Nút **Xem trước** (tiêu đề/thời lượng/kênh/dung lượng) và **Xem mọi định dạng**
 
 **Tab Nâng cao** — toàn bộ sức mạnh của yt-dlp
-- Playlist / kênh · phụ đề (tải + nhúng, chọn ngôn ngữ) · ảnh bìa · thông tin · chương · SponsorBlock
-- **Cookies từ trình duyệt** — bắt buộc cho Facebook / X / Instagram / video riêng tư
-- Số mảnh tải song song, số lần thử lại, mẫu đặt tên file
+- Playlist / kênh · phụ đề (tải + nhúng) · ảnh bìa · thông tin · chương · SponsorBlock
+- **Lịch sử tải**: tự bỏ qua video đã tải · **cắt đoạn** làm clip · **chọn item playlist**
+- **Cookies từ trình duyệt hoặc file** · **Proxy** vượt chặn địa lý
+- Số link song song, số mảnh mỗi link, số lần thử lại, mẫu đặt tên file
 - Ô nhập **tham số yt-dlp thô** — mọi cờ thật của yt-dlp đều dùng được
-- Nút **Chẩn đoán hệ thống**, **Cập nhật yt-dlp**, **Tải ffmpeg**
+- Nút **Chẩn đoán hệ thống**, **Cập nhật yt-dlp**, **Tải ffmpeg**, **Giới thiệu**
 
 **Tự sửa lỗi.** Khi tải thất bại, app tự thử một chuỗi chiến lược leo thang (đổi trình phát YouTube, hạ định dạng, nạp cookies, bỏ kiểm tra chứng chỉ, dùng trình trích xuất tổng quát) và ghi rõ bước nào cứu được.
 

@@ -3,6 +3,29 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/); dự án dùng
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [0.3.0] — 2026-07-18
+
+### Thêm — Gói A (Năng suất)
+- **Tải song song** nhiều link cùng lúc (1–4, mặc định 3) — nhanh hơn hẳn khi tải hàng loạt;
+  mỗi link hiển thị tiến độ riêng trong bảng.
+- Nút **Tải lại link lỗi** — chỉ thử lại link thất bại/huỷ, không làm lại từ đầu.
+- **Báo khi xong** (âm thanh) + tuỳ chọn **tự mở thư mục** khi hoàn tất.
+
+### Thêm — Gói B (Thông minh)
+- **Xem trước** tiêu đề / thời lượng / kênh / dung lượng ước tính trước khi tải.
+- **Lịch sử tải**: tự bỏ qua video đã tải (ghi vào `da-tai.txt`), kèm nút xoá lịch sử.
+- **Sửa tên file khi tiêu đề trống/vô hình** (ví dụ U+3164) → đổi thành `<mã video>.<đuôi>`.
+
+### Thêm — Gói C (Nâng cao)
+- **Cắt đoạn** làm clip (ví dụ `00:30-01:30`).
+- **Chọn item playlist** (ví dụ `1-5,10`).
+- **Cookies từ file** `.txt` (ngoài cookies từ trình duyệt).
+- **Proxy** (ví dụ `socks5://127.0.0.1:1080`) để vượt chặn địa lý.
+
+### Sửa
+- Thêm thư mục ffmpeg vào `PATH` khi chạy — nếu không, tính năng "cắt đoạn"
+  (dùng FFmpegFD) báo thiếu ffmpeg dù đã kèm sẵn, đặc biệt trong bản `.exe`.
+
 ## [0.2.1] — 2026-07-18
 
 Bản phát hành công khai mã nguồn mở đầu tiên.
