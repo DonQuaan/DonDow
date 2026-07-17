@@ -1,0 +1,16 @@
+name: Đề xuất tính năng
+description: Gợi ý một tính năng hoặc cải tiến
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Bạn muốn gì?
+      description: Mô tả tính năng và vì sao nó hữu ích.
+    validations:
+      required: true
+  - type: textarea
+    id: alt
+    attributes:
+      label: Cách làm hiện tại
+      description: Giờ bạn đang xoay xở thế nào khi chưa có tính năng này?

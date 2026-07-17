@@ -1,0 +1,58 @@
+name: Phát hành (Release)
+
+# Đẩy một tag dạng vX.Y.Z sẽ tự build .exe và tạo Release kèm file tải về.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # cần để tạo Release và tải file lên
+
+jobs:
+  build-windows:
+    name: Build & phát hành .exe (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cài phụ thuộc
+        run: pip install yt-dlp pyinstaller
+
+      # Tải ffmpeg thật (bản gyan essentials) vào thư mục dữ liệu để đóng gói.
+      # Làm bước này để chắc chắn dùng đúng binary thật, không phải shim của runner.
+      - name: Chuẩn bị ffmpeg để đóng gói
+        run: python -c "import DonDow, sys; sys.exit(0 if DonDow.download_ffmpeg() else 1)"
+
+      - name: Build bản nhẹ (không kèm ffmpeg)
+        run: |
+          python build.py --no-ffmpeg
+          Move-Item -Force dist/DonDow.exe dist/DonDow-lite.exe
+
+      - name: Build bản đầy đủ (kèm ffmpeg)
+        run: python build.py
+
+      - name: Kiểm tra nhanh bản đầy đủ (mã thoát phải là 0)
+        run: |
+          & dist/DonDow.exe --diagnose
+          if ($LASTEXITCODE -ne 0) { throw "Chẩn đoán thất bại (mã $LASTEXITCODE)" }
+
+      - name: Tạo Release và tải file lên
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/DonDow.exe
+            dist/DonDow-lite.exe
+          generate_release_notes: true
+          body: |
+            Trình tải video/audio mã nguồn mở, giao diện tiếng Việt, dựa trên yt-dlp.
+
+            **Tải về:**
+            - `DonDow.exe` — kèm sẵn ffmpeg, tải về chạy ngay (~98 MB, khuyến nghị)
+            - `DonDow-lite.exe` — bản nhẹ, tự tải ffmpeg lần đầu chạy (~28 MB)
+
+            Bấm đúp để mở. Không cần cài Python.

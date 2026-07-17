@@ -1,0 +1,33 @@
+name: Báo lỗi
+description: Báo một lỗi khi tải hoặc khi dùng ứng dụng
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Mô tả lỗi
+      description: Chuyện gì xảy ra? Bạn mong đợi điều gì?
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Nền tảng / loại link
+      description: YouTube, Facebook, TikTok…? (Đừng dán link riêng tư nếu không muốn công khai.)
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Kiểu tải
+      options: ["Video", "Chỉ audio", "Không rõ"]
+  - type: textarea
+    id: log
+    attributes:
+      label: Nội dung tab Nhật ký
+      description: Mở app → tab Nhật ký → "Lưu ra file", rồi dán nội dung vào đây.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Phiên bản DonDow
+      description: Xem ở thanh tiêu đề hoặc nút "Giới thiệu".
+      placeholder: "v0.2.1"

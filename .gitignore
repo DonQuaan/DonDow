@@ -1,0 +1,26 @@
+# Sản phẩm build — không đưa vào git, phát hành qua GitHub Releases
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ffmpeg tải tạm khi build
+*ffmpeg-tam.zip
+bin/
+
+# Doctrine phát triển nội bộ — KHÔNG thuộc dự án công khai
+CLAUDE.md
+DECISIONS.md
+
+# Hệ điều hành / trình soạn thảo
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

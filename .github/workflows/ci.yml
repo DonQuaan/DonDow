@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Kiểm tra cú pháp & import
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cài yt-dlp
+        run: pip install yt-dlp
+
+      - name: Kiểm tra cú pháp
+        run: |
+          python -c "import ast; ast.parse(open('DonDow.py', encoding='utf-8').read())"
+          python -c "import ast; ast.parse(open('build.py', encoding='utf-8').read())"
+
+      - name: Kiểm tra import được module
+        run: python -c "import DonDow; print('OK', DonDow.APP_NAME, DonDow.APP_VERSION)"

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Câu hỏi về yt-dlp (nền tảng không tải được, định dạng…)
+    url: https://github.com/yt-dlp/yt-dlp/wiki
+    about: DonDow chỉ là giao diện; phần lớn khả năng tải nằm ở yt-dlp. Wiki của yt-dlp giải đáp nhiều trường hợp.

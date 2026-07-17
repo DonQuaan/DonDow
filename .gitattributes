@@ -1,0 +1,5 @@
+# Chuẩn hoá xuống dòng LF cho mọi file văn bản (nhất quán đa nền tảng)
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.exe binary

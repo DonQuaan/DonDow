@@ -1,0 +1,6 @@
+# Phụ thuộc lúc chạy
+yt-dlp>=2024.0.0
+
+# Giao diện dùng tkinter — có sẵn trong thư viện chuẩn Python, không cần cài.
+# ffmpeg KHÔNG phải gói pip: bản .exe phát hành đã kèm sẵn, hoặc app tự tải lần đầu chạy.
+# Để build ra .exe cần thêm:  pip install pyinstaller
